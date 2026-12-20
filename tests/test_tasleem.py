@@ -124,7 +124,8 @@ class Flow(Base):
         self.run_cli("init", "--name", "My project")
         for name in ("START_HERE.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "tasleem/core.md",
                      "tasleem/project.md", "tasleem/decisions.md", "tasleem/HANDOFF_FORMAT.md",
-                     "tasleem/handoffs/README.md", "tasleem/talk/README.md"):
+                     "tasleem/handoffs/README.md", "tasleem/talk/README.md",
+                     "tasleem/memory/README.md"):
             self.assertEqual((repo / name).read_text(encoding="utf-8"),
                              (self.root / name).read_text(encoding="utf-8"), name)
         entry = (repo / "START_HERE.md").read_text(encoding="utf-8")
@@ -186,6 +187,52 @@ class Talk(Base):
                      ["--new", "T", "--by", "a", "--close", "done"]):
             self.assertEqual(self.run_cli("talk", *args)[0], 2, args)
         self.assertEqual(tasleem.topics(self.root), [])
+
+
+MEMORY = """## About me
+- Runs a bakery
+## Projects
+- Price list
+## Left out
+- Family details
+"""
+
+
+class Memory(Base):
+    def test_memory_moves_between_tools(self):
+        self.run_cli("init")
+        reply = f"Here you go\n{tasleem.BEGIN}\n{MEMORY}{tasleem.END}\n"
+        self.assertEqual(self.run_cli("memory", "--from", "ChatGPT", stdin=reply)[0], 0)
+        self.assertNotIn("Runs a bakery", self.run_cli("take")[1])
+        self.assertIn("chatgpt", self.run_cli("take")[1])
+        out = self.run_cli("pack", "--with-memory")[1]
+        self.assertIn("What ChatGPT remembers", out)
+        self.assertIn("Runs a bakery", out)
+        self.assertNotIn("chatgpt", self.run_cli("pack", "--no-core")[1])
+
+    def test_replacing_is_deliberate(self):
+        self.run_cli("init")
+        self.run_cli("memory", "--from", "a", stdin=MEMORY)
+        self.assertEqual(self.run_cli("memory", "--from", "a", stdin=MEMORY)[0], 2)
+        new = MEMORY.replace("bakery", "cafe")
+        self.assertEqual(self.run_cli("memory", "--from", "a", "--replace", stdin=new)[0], 0)
+        self.assertIn("cafe", self.run_cli("pack", "--with-memory")[1])
+
+    def test_secrets_and_empty_memory_are_refused(self):
+        self.run_cli("init")
+        for text in (MEMORY + "password: hunter2hunter2", "", "hello", "## About me\nnone\n## Projects\n"):
+            self.assertEqual(self.run_cli("memory", "--from", "a", stdin=text)[0], 2, text)
+        self.assertEqual(self.run_cli("memory", "--from", "README", stdin=MEMORY)[0], 2)
+        self.assertEqual(tasleem.memories(self.root), [])
+
+    def test_memory_is_shared_by_projects_below(self):
+        self.run_cli("init")
+        project = self.root / "projects/shop"
+        project.mkdir(parents=True)
+        self.run_cli("init", root=project)
+        self.run_cli("memory", "--from", "a", stdin=MEMORY, root=project)
+        self.assertTrue((self.root / "tasleem/memory/a.md").is_file())
+        self.assertIn("Runs a bakery", self.run_cli("pack", "--with-memory", root=project)[1])
 
 
 class Safety(Base):

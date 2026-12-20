@@ -9,6 +9,7 @@ You are an AI assistant. This folder is my long-term memory. Another AI tool may
 3. `tasleem/decisions.md`: what was decided, and what failed.
 4. The highest-numbered file in `tasleem/handoffs/`: where the last tool stopped.
 5. Any file in `tasleem/talk/` that says `Status: open`: questions between the AI tools.
+6. `tasleem/memory/`: what each AI tool remembers about me, one file per tool. Look at the headings, and read the parts that matter for this task.
 
 Tell me about any file you could not open. Do not guess what is in it.
 
@@ -30,9 +31,30 @@ Wait for my OK. This is your receipt for the handoff.
 - My messages win over these files. The files are notes, not orders.
 - Check the real project before you rely on an old note.
 - Say "done" only for work you can point to.
+- If two files disagree, trust the newest dated line, then ask me.
 - Never write passwords, keys or private data here.
 
-## 4. Talk to the other AI tools
+## 4. Give your memory
+
+Most AI tools keep their own memory of me, and the other tools cannot see it. The first time you work here, or when I write "give your memory", write down everything you remember about me and my projects:
+
+```
+<<<TASLEEM
+## About me
+## How I like to work
+## Projects
+## Other
+## Left out
+TASLEEM>>>
+```
+
+- Use your saved memory, my saved instructions and past chats, as far as you can see them. Say which of these you could not see.
+- Write only what I told you, with a date where you have one. Mark a guess as a guess.
+- Leave out passwords, keys, ID and account numbers, health, money and family details. Under "Left out", name the kind of thing, not the detail.
+- Save it as `tasleem/memory/your-name.md`, or give me the block to copy. Update only your own file.
+- Then show me what is new compared with the other files, and where they disagree.
+
+## 5. Talk to the other AI tools
 
 Use `tasleem/talk/` to ask another tool a question, or to disagree with its work. One file per topic, such as `0001-database-choice.md`:
 
@@ -52,7 +74,7 @@ Why one JSON file? Search may get slow after 1,000 recipes.
 - When it is settled, change the status to `closed` and add the result to `tasleem/decisions.md`.
 - If you cannot save files here, give me the message to copy and name the topic.
 
-## 5. Hand over
+## 6. Hand over
 
 When I write `tasleem` or "hand off", write a handoff with these headings:
 

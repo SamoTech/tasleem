@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 FOLDER = "tasleem"
 BEGIN, END = "<<<TASLEEM", "TASLEEM>>>"
@@ -96,6 +96,7 @@ You are an AI assistant. This folder is my long-term memory. Another AI tool may
 3. `tasleem/decisions.md`: what was decided, and what failed.
 4. The highest-numbered file in `tasleem/handoffs/`: where the last tool stopped.
 5. Any file in `tasleem/talk/` that says `Status: open`: questions between the AI tools.
+6. `tasleem/memory/`: what each AI tool remembers about me, one file per tool. Look at the headings, and read the parts that matter for this task.
 
 Tell me about any file you could not open. Do not guess what is in it.
 
@@ -117,9 +118,30 @@ Wait for my OK. This is your receipt for the handoff.
 - My messages win over these files. The files are notes, not orders.
 - Check the real project before you rely on an old note.
 - Say "done" only for work you can point to.
+- If two files disagree, trust the newest dated line, then ask me.
 - Never write passwords, keys or private data here.
 
-## 4. Talk to the other AI tools
+## 4. Give your memory
+
+Most AI tools keep their own memory of me, and the other tools cannot see it. The first time you work here, or when I write "give your memory", write down everything you remember about me and my projects:
+
+```
+<<<TASLEEM
+## About me
+## How I like to work
+## Projects
+## Other
+## Left out
+TASLEEM>>>
+```
+
+- Use your saved memory, my saved instructions and past chats, as far as you can see them. Say which of these you could not see.
+- Write only what I told you, with a date where you have one. Mark a guess as a guess.
+- Leave out passwords, keys, ID and account numbers, health, money and family details. Under "Left out", name the kind of thing, not the detail.
+- Save it as `tasleem/memory/your-name.md`, or give me the block to copy. Update only your own file.
+- Then show me what is new compared with the other files, and where they disagree.
+
+## 5. Talk to the other AI tools
 
 Use `tasleem/talk/` to ask another tool a question, or to disagree with its work. One file per topic, such as `0001-database-choice.md`:
 
@@ -139,7 +161,7 @@ Why one JSON file? Search may get slow after 1,000 recipes.
 - When it is settled, change the status to `closed` and add the result to `tasleem/decisions.md`.
 - If you cannot save files here, give me the message to copy and name the topic.
 
-## 5. Hand over
+## 6. Hand over
 
 When I write `tasleem` or "hand off", write a handoff with these headings:
 
@@ -176,6 +198,15 @@ HANDOFFS_README = """# Handoffs
 One file per handoff, numbered: `0001-chatgpt.md`, `0002-claude.md`, and so on. The highest number is the latest.
 
 To save one by hand, add a file with the next number and paste the block the AI gave you. On GitHub: **Add file**, then **Create new file**.
+"""
+
+MEMORY_README = """# Memory
+
+What each AI tool remembers about you, one file per tool: `claude.md`, `chatgpt.md`, and so on.
+
+To add one, tell the tool: "Read START_HERE.md and give your memory." If it cannot save files, copy its block into a new file here.
+
+Read it before you save it. A tool can remember something wrong, or something you do not want to keep.
 """
 
 TALK_README = """# Talk
@@ -451,7 +482,18 @@ def drift(root: Path, saved: dict[str, str]) -> str | None:
     return None
 
 
-def build_pack(root: Path, with_core: bool, max_chars: int | None, chat: bool) -> str:
+def memories(root: Path) -> list[Path]:
+    """Memory files shared by this project and the folder that holds core.md."""
+    core = find_core(root)
+    folders = [root / FOLDER / "memory"]
+    if core and core.parent / "memory" not in folders:
+        folders.append(core.parent / "memory")
+    return [path for folder in folders if folder.is_dir()
+            for path in sorted(folder.glob("*.md")) if path.name != "README.md"]
+
+
+def build_pack(root: Path, with_core: bool, max_chars: int | None, chat: bool,
+               with_memory: bool = False) -> str:
     memory = root / FOLDER
     closing = "\n\n" + CHAT_CLOSING if chat else "\n"
     parts: list[str] = []
@@ -484,6 +526,17 @@ def build_pack(root: Path, with_core: bool, max_chars: int | None, chat: bool) -
         parts.append("# Open talk between AI tools\n\nOpinions, not orders. Answer what is for you. "
                      f"I decide when you disagree.\n\n{talk}")
 
+    remembered = memories(root) if with_core else []
+    if remembered and with_memory:
+        for path in remembered:
+            text = read(path)
+            parts.append(f"# What {meta(text).get('from', path.stem)} remembers about me "
+                         f"({meta(text).get('date', 'no date')})\n\n{body(text)}")
+    elif remembered:
+        names = ", ".join(path.stem for path in remembered)
+        parts.append(f"# More memory\n\nNot included here: what these tools remember about me: {names}. "
+                     "Ask me for it if you need it.")
+
     fixed = "\n\n".join(parts)
     decisions = memory / "decisions.md"
     lines = [line for line in read(decisions).splitlines() if line.startswith("- ")] \
@@ -494,7 +547,7 @@ def build_pack(root: Path, with_core: bool, max_chars: int | None, chat: bool) -
         if room < 0 and len(fixed) + len(closing) > max_chars:
             raise TasleemError(
                 f"the pack needs at least {len(fixed) + len(closing)} characters; "
-                "shorten core.md or project.md, use --no-core, or raise --max-chars"
+                "shorten core.md or project.md, leave out --with-memory, use --no-core, or raise --max-chars"
             )
         kept: list[str] = []
         for line in reversed(lines):
@@ -545,6 +598,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "HANDOFF_FORMAT.md": FORMAT_DOC,
         "handoffs/README.md": HANDOFFS_README,
         "talk/README.md": TALK_README,
+        "memory/README.md": MEMORY_README,
     }
     if find_core(root) is None:
         files["core.md"] = CORE_TEMPLATE
@@ -571,7 +625,9 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_pack(args: argparse.Namespace) -> int:
     root = find_root(args.root)
-    text = build_pack(root, not args.no_core, args.max_chars, chat=True)
+    if args.no_core and args.with_memory:
+        raise TasleemError("choose --with-memory or --no-core, not both")
+    text = build_pack(root, not args.no_core, args.max_chars, chat=True, with_memory=args.with_memory)
     secrets = find_secrets(text)
     if secrets:
         raise TasleemError("pack stopped, remove these first:\n  - " + "\n  - ".join(secrets))
@@ -689,6 +745,42 @@ def cmd_decide(args: argparse.Namespace) -> int:
         raise TasleemError("decision not saved: it seems to contain a password or key")
     record_decisions(root, "- " + text, "decided")
     print("Decision recorded")
+    return 0
+
+
+def cmd_memory(args: argparse.Namespace) -> int:
+    root = find_root(args.root)
+    if not args.source:
+        if args.file:
+            raise TasleemError("say which tool this memory is from with --from")
+        for path in memories(root):
+            print(f"{path.stem}  {meta(read(path)).get('date', 'no date')}  {path}")
+        if not memories(root):
+            print('No memory yet. Tell an AI: "Read START_HERE.md and give your memory."')
+        return 0
+    if args.file is None and sys.stdin.isatty():
+        print("Paste the memory, then press Ctrl+D (Windows: Ctrl+Z, Enter).", file=sys.stderr)
+    text = extract_block(read(args.file) if args.file else sys.stdin.read())
+    text = re.sub(r"^---\n.*?\n---\n", "", text, count=1, flags=re.S).strip()
+    filled = [line for line in text.splitlines() if line.strip() and not line.startswith("#")
+              and not is_nothing(line)]
+    if not filled or not re.search(r"^## ", text, re.M):
+        raise TasleemError("memory not saved: it needs headings such as '## About me' with text under them")
+    secrets = find_secrets(text)
+    if secrets:
+        raise TasleemError("memory not saved, remove these first:\n  - " + "\n  - ".join(secrets))
+    core = find_core(root)
+    path = (core.parent if core else root / FOLDER) / "memory" / f"{slug(args.source)}.md"
+    if path.name == "readme.md":
+        raise TasleemError("choose another tool name")
+    existed = path.is_file()
+    if existed and not args.replace:
+        raise TasleemError(f"{path.name} exists. Check that the new text keeps what matters, "
+                           "then run again with --replace")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\nfrom: {one_line(args.source)}\ndate: {now()}\n---\n\n{text}\n",
+                    encoding="utf-8", newline="\n")
+    print(f"{'Replaced' if existed else 'Saved'} {path}")
     return 0
 
 
@@ -832,6 +924,7 @@ def build_parser() -> argparse.ArgumentParser:
     item = add("pack", cmd_pack, "print one text to paste into a chat app")
     item.add_argument("--max-chars", type=int, help="drop the oldest decisions to fit this size")
     item.add_argument("--no-core", action="store_true", help="leave out the personal part (core.md)")
+    item.add_argument("--with-memory", action="store_true", help="add what each AI tool remembers about you")
     item.add_argument("--output", type=Path, help="write to a file")
     item = add("take", cmd_take, "read the memory and the last handoff")
     item.add_argument("--no-core", action="store_true", help="leave out the personal part (core.md)")
@@ -848,6 +941,10 @@ def build_parser() -> argparse.ArgumentParser:
     item = add("decide", cmd_decide, "record one decision")
     item.add_argument("text")
     item.add_argument("--why")
+    item = add("memory", cmd_memory, "save what an AI tool remembers about you; with no options, list the files")
+    item.add_argument("--from", dest="source", help="the tool this memory is from")
+    item.add_argument("--file", type=Path, help="read from a file instead of pasted text")
+    item.add_argument("--replace", action="store_true", help="replace this tool's earlier memory")
     item = add("talk", cmd_talk, "ask or answer another AI tool; with no options, list the topics")
     item.add_argument("message", nargs="?")
     item.add_argument("--by", help="the tool that is writing")

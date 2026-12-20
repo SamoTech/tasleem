@@ -6,7 +6,7 @@
 
 You plan in ChatGPT, code in Claude Code, and finish in Cursor or Gemini. Each one starts from zero, so you explain everything again.
 
-Tasleem (Arabic تسليم, "handing over") keeps your memory in a few short Markdown files that you own. Every AI starts from the same file, [START_HERE.md](START_HERE.md). It tells the AI to:
+Tasleem (Arabic تسليم, "handing over") takes your memory out of each AI and keeps it in a few short Markdown files that you own. Every AI starts from the same file, [START_HERE.md](START_HERE.md). It tells the AI to:
 
 1. **Read** who you are, what the project is and where the last tool stopped.
 2. **Confirm** what it understood, and wait for your OK.
@@ -30,6 +30,16 @@ How the AI gets the files depends on the tool:
 | Coding agent (Claude Code, Codex, Cursor, Gemini CLI) | Open the repository folder. Notes in `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` point it to START_HERE.md |
 | Chat app connected to your GitHub | Give it the repository |
 | Any other chat app | Upload or paste START_HERE.md, the two files and the last handoff. It cannot open a link to a private repository |
+
+## Move your memory out of each AI
+
+ChatGPT, Claude and Gemini each remember things about you, and none of them can see what the others know. Tell each one:
+
+> Read START_HERE.md and give your memory.
+
+It writes what it remembers about you and your projects. Save each answer in [`tasleem/memory/`](tasleem/memory), as `chatgpt.md`, `claude.md` and so on. From then on, every tool can read all of them, and tell you where they disagree.
+
+If the AI cannot open your files, paste [this prompt](templates/give-your-memory.md) instead. Read the text before you save it. An AI can only write what it can see, and it may remember something wrong.
 
 ## When you stop
 
@@ -65,7 +75,8 @@ Tell your AI "ask Codex what it thinks", or "answer the open talk". It is not li
 ```
 START_HERE.md        the file every AI reads first
 tasleem/
-  core.md            about you
+  core.md            about you, on one page
+  memory/            what each AI remembers about you
   project.md         about the project
   decisions.md       what was decided, and what failed
   handoffs/          one file per handoff
@@ -74,7 +85,7 @@ tasleem/
 
 You can delete `examples/`, `templates/`, `tests/` and `.github/` from your copy.
 
-**Several projects?** Give each one its own folder, such as `projects/shop/tasleem/project.md`. They all share the same `core.md`.
+**Several projects?** Give each one its own folder, such as `projects/shop/tasleem/project.md`. They all share the same `core.md` and `memory/`.
 
 ## Optional: the command line
 
@@ -93,6 +104,7 @@ python tasleem.py pack                       # one text with everything, to past
 | `accept` | Saves the receipt, so you can see who understood what |
 | `give` | Refuses a handoff with missing parts, or one that seems to contain a password or key |
 | `pack` | Puts the whole memory in one text. `--max-chars` makes it fit |
+| `memory` | Saves what an AI remembers: `memory --from ChatGPT`. Add it to a pack with `pack --with-memory` |
 | `talk` | Starts, answers, lists and closes topics: `talk --new "Database" --by Claude --to Codex "Why JSON?"` |
 | `decide`, `log`, `check` | Record a decision, list the handoffs, look for problems |
 
@@ -109,4 +121,4 @@ To add Tasleem to a project you already have, copy `tasleem.py` into it and run 
 
 Bug reports and ideas are welcome, above all about tools that skip a step. Run the tests first: `python -m unittest discover -s tests`
 
-Version 0.3 is early, and the file format may still change. License: [MIT](LICENSE)
+Version 0.4 is early, and the file format may still change. License: [MIT](LICENSE)
