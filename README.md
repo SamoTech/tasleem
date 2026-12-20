@@ -1,129 +1,94 @@
 # Tasleem
 
-**Long-term memory that moves with you from one AI tool to the next.**
+**One file to give any AI, so it knows you and continues where the last one stopped.**
 
 [العربية](README.ar.md)
 
 You plan in ChatGPT, code in Claude Code, and finish in Cursor or Gemini. Each one starts from zero, so you explain everything again.
 
-Tasleem (Arabic تسليم, "handing over") keeps the memory in a folder of plain Markdown files that you own. When one tool stops, it writes a handoff. The next tool has to say what it understood before it starts. That receipt is how you catch a misunderstanding early.
+Tasleem (Arabic تسليم, "handing over") keeps your memory in a few short Markdown files that you own. Every AI starts from the same file, [START_HERE.md](START_HERE.md). It tells the AI to:
 
-- Works with coding agents, and with chat apps that cannot open your files.
-- One Python file. No server, no account, no extra packages.
-- Plain Markdown, so you can read it, edit it and keep it in Git.
+1. **Read** who you are, what the project is and where the last tool stopped.
+2. **Confirm** what it understood, and wait for your OK.
+3. **Work.**
+4. **Hand over** to the next tool when you write `tasleem`.
 
-## Try it without installing anything
+The second step matters most. It shows you a misunderstanding before any work is built on it.
 
-Copy [templates/chat-only.md](templates/chat-only.md) into any AI chat, fill in the top, and work as usual. At the end, write `tasleem`. The chat replies with one block. Paste that block into the next AI chat with the same template.
+## Start in 3 steps
 
-## Install
+Nothing to install. A phone is enough.
 
-You need Python 3.10 or newer. Put [`tasleem.py`](tasleem.py) in your project folder, then run:
+1. Press **Use this template**, then **Create a new repository**. Choose **Private**.
+2. Fill in two short files: [`tasleem/core.md`](tasleem/core.md) (about you) and [`tasleem/project.md`](tasleem/project.md) (about the project). Or leave them, and the first AI will ask you and write them.
+3. Tell your AI: **"Read START_HERE.md and continue."**
 
-```bash
-python tasleem.py init
-```
+How the AI gets the files depends on the tool:
 
-This creates a `tasleem/` folder and adds a short note to `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`, so your tools know the memory is there. Text you already have in those files stays.
-
-Now fill in two short files:
-
-- `tasleem/core.md`: who you are and how you like to work.
-- `tasleem/project.md`: what this project is and what must not change.
-
-## The handoff
-
-**1. The first tool gives.** It writes what is done, what is not, what failed and the next step.
-
-```bash
-python tasleem.py give --from "Claude Code" --file handoff.md
-```
-
-**2. The next tool takes.** It reads the memory. If code was committed after the handoff, it sees a warning with the list of commits.
-
-```bash
-python tasleem.py take
-```
-
-**3. It confirms.** Only then should it start work.
-
-```bash
-python tasleem.py accept --by Codex \
-  --understood "Finish the recipe page; only the print view is left" \
-  --next "Write print.css"
-```
-
-Tools that can run commands can do all three themselves. Just tell them "hand off" or "take over".
-
-### With a chat app (ChatGPT, Gemini, Claude on your phone)
-
-```bash
-python tasleem.py pack
-```
-
-Paste the result into the chat. When you finish, write `tasleem` in the chat, copy the block it gives you, then run this and paste:
-
-```bash
-python tasleem.py give --from ChatGPT
-```
-
-## Commands
-
-| Command | What it does |
+| Your AI | What to do |
 |---|---|
-| `init` | Creates the memory and tells your tools about it |
-| `pack` | Prints one text to paste into a chat. `--max-chars` makes it fit, `--no-core` leaves out the personal part |
-| `give` | Saves a handoff |
-| `take` | Shows the memory and the last handoff |
-| `accept` | Saves the receipt |
-| `decide` | Records one decision, with `--why` |
-| `log` | Lists handoffs and who accepted them |
-| `check` | Looks for passwords, broken handoffs and stale memory |
+| Coding agent (Claude Code, Codex, Cursor, Gemini CLI) | Open the repository folder. Notes in `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` point it to START_HERE.md |
+| Chat app connected to your GitHub | Give it the repository |
+| Any other chat app | Upload or paste START_HERE.md, the two files and the last handoff. It cannot open a link to a private repository |
 
-## What is in the folder
+## When you stop
+
+Write `tasleem`. The AI writes what is done, what is not, what failed and the next step.
+
+- If it can save files, it adds the handoff itself.
+- If not, copy its block into a new file in [`tasleem/handoffs/`](tasleem/handoffs), such as `0001-chatgpt.md`.
+
+Then open the next AI and say the same sentence: "Read START_HERE.md and continue."
+
+See a [finished example](examples/recipe-site/tasleem) of two handoffs.
+
+**No GitHub?** Use the [single-page version](templates/chat-only.md) and paste it from chat to chat.
+
+## What is inside
 
 ```
+START_HERE.md        the file every AI reads first
 tasleem/
-  core.md            about you, the same for every project
-  project.md         about this project
-  decisions.md       every decision and failed attempt, with its date and source
+  core.md            about you
+  project.md         about the project
+  decisions.md       what was decided, and what failed
   handoffs/          one file per handoff
-  receipts/          who accepted it and what they understood
-  HANDOFF_FORMAT.md  the sections of a handoff
 ```
 
-**Several projects?** Keep one `tasleem/core.md` in a parent folder or in your home folder. Projects below it use it automatically.
+You can delete `examples/`, `templates/`, `tests/` and `.github/` from your copy.
 
-See a [finished example](examples/recipe-site/tasleem).
+**Several projects?** Give each one its own folder, such as `projects/shop/tasleem/project.md`. They all share the same `core.md`.
 
-## Which tools see the memory
+## Optional: the command line
 
-| Tool | How |
+`tasleem.py` does the same steps with extra checks. It needs Python 3.10 or newer, and no other packages.
+
+```bash
+python tasleem.py take                       # read the memory and the last handoff
+python tasleem.py accept --by Codex --understood "..." --next "..."
+python tasleem.py give --from Codex --file handoff.md
+python tasleem.py pack                       # one text with everything, to paste into a chat
+```
+
+| Command | What it adds |
 |---|---|
-| Codex, Cursor and others that read `AGENTS.md` | `init` adds the note |
-| Claude Code | `CLAUDE.md` |
-| Gemini CLI | `GEMINI.md` |
-| GitHub Copilot | Reads `AGENTS.md` in many setups. If yours does not: `init --tools copilot` |
-| Any chat app | `pack`, then paste |
+| `take` | Warns if code was committed after the handoff |
+| `accept` | Saves the receipt, so you can see who understood what |
+| `give` | Refuses a handoff with missing parts, or one that seems to contain a password or key |
+| `pack` | Puts the whole memory in one text. `--max-chars` makes it fit |
+| `decide`, `log`, `check` | Record a decision, list the handoffs, look for problems |
+
+To add Tasleem to a project you already have, copy `tasleem.py` into it and run `python tasleem.py init`. Your existing files stay as they are; it only adds a short note to the agent files.
 
 ## Good to know
 
-- **A note is not a lock.** The instruction files ask a tool to follow the handoff. A tool can still ignore them, so `log` shows you handoffs that nobody accepted.
+- **A note is not a lock.** An AI can still skip a step. If it starts without confirming, stop it and ask for step 2.
 - **A receipt shows understanding, not truth.** Check important work yourself.
-- **Passwords:** `give`, `pack` and `check` stop when they see common kinds of keys and passwords. They cannot catch every secret.
-- **Public repository?** Then the memory is public too. Keep private notes in a private place, or add `tasleem/` to `.gitignore`.
-- **Two tools at once:** if both give a handoff on different Git branches, `check` tells you about the clash after the merge.
+- **Keep it short.** A long memory costs more to read, and details get lost. One page per file is a good limit.
+- **Keep it private.** In a public repository, the memory is public too. Never store passwords, even in a private one.
 
 ## Contributing
 
-Bug reports and ideas are welcome. Please run the tests first:
+Bug reports and ideas are welcome, above all about tools that skip a step. Run the tests first: `python -m unittest discover -s tests`
 
-```bash
-python -m unittest discover -s tests
-```
-
-Version 0.1 is early, and the file format may still change.
-
-## License
-
-[MIT](LICENSE)
+Version 0.2 is early, and the file format may still change. License: [MIT](LICENSE)

@@ -106,6 +106,37 @@ class Flow(Base):
         self.assertIn("Do not repeat: The slider, it confused people", self.run_cli("take")[1])
 
 
+    def test_handoff_saved_by_hand_works(self):
+        """The no-install path: a person pastes the block into a new file on GitHub."""
+        self.run_cli("init")
+        path = self.root / "tasleem/handoffs/0001-chatgpt.md"
+        path.write_text(f"{tasleem.BEGIN}\n{GOOD}{tasleem.END}\n", encoding="utf-8")
+        out = self.run_cli("take")[1]
+        self.assertIn("#1 from chatgpt", out)
+        self.assertNotIn(tasleem.BEGIN, out)
+        self.assertEqual(self.run_cli("check")[0], 0)
+        self.assertEqual(self.accept()[0], 0)
+        self.run_cli("give", "--from", "codex", stdin=GOOD)
+        self.assertEqual([n for n, _ in tasleem.handoffs(self.root)], [1, 2])
+
+    def test_repository_is_a_ready_template(self):
+        repo = Path(tasleem.__file__).resolve().parent
+        self.run_cli("init", "--name", "My project")
+        for name in ("START_HERE.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "tasleem/core.md",
+                     "tasleem/project.md", "tasleem/decisions.md", "tasleem/HANDOFF_FORMAT.md",
+                     "tasleem/handoffs/README.md"):
+            self.assertEqual((repo / name).read_text(encoding="utf-8"),
+                             (self.root / name).read_text(encoding="utf-8"), name)
+        entry = (repo / "START_HERE.md").read_text(encoding="utf-8")
+        for section in tasleem.SECTIONS:
+            self.assertIn(f"## {section}\n", entry)
+
+    def test_init_keeps_an_existing_start_here(self):
+        (self.root / "START_HERE.md").write_text("mine", encoding="utf-8")
+        self.run_cli("init")
+        self.assertEqual((self.root / "START_HERE.md").read_text(encoding="utf-8"), "mine")
+
+
 class Safety(Base):
     def test_missing_sections_are_refused(self):
         self.run_cli("init")

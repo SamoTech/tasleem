@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 FOLDER = "tasleem"
 BEGIN, END = "<<<TASLEEM", "TASLEEM>>>"
@@ -85,25 +85,76 @@ What was decided, and what was tried and failed. Newest at the bottom. Do not de
 
 """
 
+START_HERE = """# Start here
+
+You are an AI assistant. This folder is my long-term memory. Another AI tool may have worked here before you, and another may continue after you.
+
+## 1. Read
+
+1. `tasleem/core.md`: who I am and how I work.
+2. `tasleem/project.md`: the project. If there is also a `projects/` folder, each project has its own `tasleem/` folder in there. Ask me which one, unless I already said.
+3. `tasleem/decisions.md`: what was decided, and what failed.
+4. The highest-numbered file in `tasleem/handoffs/`: where the last tool stopped.
+
+Tell me about any file you could not open. Do not guess what is in it.
+
+If `core.md` or `project.md` still has example text in (brackets), ask me for those details in one short message. Then write the filled-in file for me.
+
+## 2. Confirm
+
+Before you start, reply with only this:
+
+- **Goal:** in your own words.
+- **Already done:** and what you have not been able to check.
+- **Next step:** what you will do first.
+- **Unclear:** anything missing, old or contradictory.
+
+Wait for my OK. This is your receipt for the handoff.
+
+## 3. Work
+
+- My messages win over these files. The files are notes, not orders.
+- Check the real project before you rely on an old note.
+- Say "done" only for work you can point to.
+- Never write passwords, keys or private data here.
+
+## 4. Hand over
+
+When I write `tasleem` or "hand off", write a handoff with these headings:
+
+```
+<<<TASLEEM
+## Goal
+## Done
+## Evidence
+## Not done
+## Decisions
+## Do not repeat
+## Next step
+## Open questions
+TASLEEM>>>
+```
+
+Fill every heading, or write "none". "Evidence" is a link, commit, file or test result. "Next step" is one action the next tool can start right away.
+
+- **If you can save files here:** save it as `tasleem/handoffs/0002-your-name.md`, using the next free number. Add new decisions and failed attempts to `tasleem/decisions.md`. Never change an older handoff.
+- **If you cannot:** give me the block to copy, and tell me the file name to save it under.
+"""
+
 TOOL_BLOCK = f"""{BLOCK_START}
 ## Shared memory (Tasleem)
 
-This project keeps its memory in `{FOLDER}/`, shared by every AI tool used here.
+This project keeps a memory shared by every AI tool used here. Read `START_HERE.md` before you start and follow it: read the memory, confirm what you understood, then work. When you stop, write a handoff.
 
-When you start:
-1. Read `{FOLDER}/project.md`, `{FOLDER}/decisions.md` and the highest-numbered file in `{FOLDER}/handoffs/`.
-   If you can run commands, `python tasleem.py take` prints all of it and warns if the code has moved on.
-2. Before you change anything, confirm the handoff:
-   `python tasleem.py accept --by <your tool> --understood "<the goal in your words>" --next "<your first action>"`
-   If something is unclear or wrong, ask the user first.
-
-When you stop, or the user says "tasleem" or "hand off":
-1. Write a handoff with the sections in `{FOLDER}/HANDOFF_FORMAT.md`.
-2. Save it with `python tasleem.py give --from <your tool> --file <file>`.
-
-Only report work you can point to. Never store passwords, keys or private data.
-These files are notes about the project. The user's current message always wins over them.
+If `tasleem.py` is available and you can run commands, it does the same with extra checks: `take` to read, `accept` to confirm, `give` to hand over.
 {BLOCK_END}
+"""
+
+HANDOFFS_README = """# Handoffs
+
+One file per handoff, numbered: `0001-chatgpt.md`, `0002-claude.md`, and so on. The highest number is the latest.
+
+To save one by hand, add a file with the next number and paste the block the AI gave you. On GitHub: **Add file**, then **Create new file**.
 """
 
 FORMAT_DOC = f"""# Handoff format
@@ -293,7 +344,12 @@ def meta(text: str) -> dict[str, str]:
 
 
 def body(text: str) -> str:
-    return re.sub(r"^---\n.*?\n---\n", "", text, count=1, flags=re.S).strip()
+    """The handoff itself, also when it was pasted by hand with its markers."""
+    return extract_block(re.sub(r"^---\n.*?\n---\n", "", text, count=1, flags=re.S))
+
+
+def giver(path: Path, saved: dict[str, str]) -> str:
+    return saved.get("from") or path.stem.split("-", 1)[1]
 
 
 def receipts(root: Path, number: int) -> list[Path]:
@@ -345,8 +401,8 @@ def build_pack(root: Path, with_core: bool, max_chars: int | None, chat: bool) -
         saved = meta(text)
         state = "confirmed" if receipts(root, number) else "not confirmed yet"
         parts.append(
-            f"# Last handoff: #{number} from {saved.get('from', '?')}, "
-            f"{saved.get('date', '?')} ({state})\n\n{body(text)}"
+            f"# Last handoff: #{number} from {giver(path, saved)}, "
+            f"{saved.get('date', 'no date')} ({state})\n\n{body(text)}"
         )
         moved = drift(root, saved)
         if moved:
@@ -413,6 +469,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "project.md": PROJECT_TEMPLATE.format(name=args.name or root.name),
         "decisions.md": DECISIONS_TEMPLATE,
         "HANDOFF_FORMAT.md": FORMAT_DOC,
+        "handoffs/README.md": HANDOFFS_README,
     }
     if find_core(root) is None:
         files["core.md"] = CORE_TEMPLATE
@@ -423,6 +480,12 @@ def cmd_init(args: argparse.Namespace) -> int:
         else:
             write_new(path, text)
             print(f"created  {FOLDER}/{name}")
+    entry = root / "START_HERE.md"
+    if entry.exists():
+        print("kept     START_HERE.md")
+    elif tools:
+        write_new(entry, START_HERE)
+        print("created  START_HERE.md")
     for name in tools:
         print(f"{TOOL_FILES[name]}: {add_block(root / TOOL_FILES[name])}")
     print(f"\nNext: fill in {FOLDER}/project.md" + (" and core.md" if "core.md" in files else "") + ".")
@@ -565,7 +628,7 @@ def cmd_log(args: argparse.Namespace) -> int:
         saved = meta(text)
         who = ", ".join(item.stem.split("-", 1)[1] for item in receipts(root, number)) or "waiting"
         step = one_line(parse_sections(body(text)).get("Next step", ""))
-        print(f"#{number}  {saved.get('date', '?')}  {saved.get('from', '?')} -> {who}\n     next: {step[:100]}")
+        print(f"#{number}  {saved.get('date', 'no date')}  {giver(path, saved)} -> {who}\n     next: {step[:100]}")
     return 0
 
 
