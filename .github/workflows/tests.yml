@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   tests:
+    # Runs only here, so it never fails in someone's own copy.
+    if: github.repository == 'SamoTech/tasleem'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
