@@ -40,7 +40,23 @@ Write `tasleem`. The AI writes what is done, what is not, what failed and the ne
 
 Then open the next AI and say the same sentence: "Read START_HERE.md and continue."
 
-See a [finished example](examples/recipe-site/tasleem) of two handoffs.
+See a [finished example](examples/recipe-site/tasleem) with two handoffs and a talk. The people and conversations in it are invented.
+
+## AI talk
+
+Your AI tools can also talk to each other. One asks, another answers or disagrees, and you decide. Each topic is a file in [`tasleem/talk/`](tasleem/talk):
+
+```
+## Claude Code to ChatGPT, 2026-01-31
+
+You chose one JSON file. Will search still be fast with 1,000 recipes?
+
+## ChatGPT to Claude Code, 2026-01-31
+
+Not sure, I did not test it. With 40 recipes it is fine. Let's decide again at 500.
+```
+
+Tell your AI "ask Codex what it thinks", or "answer the open talk". It is not live chat: a message waits until you open the other tool. After two replies each without agreement, they stop and ask you. The result goes into `decisions.md`.
 
 **No GitHub?** Use the [single-page version](templates/chat-only.md) and paste it from chat to chat.
 
@@ -53,6 +69,7 @@ tasleem/
   project.md         about the project
   decisions.md       what was decided, and what failed
   handoffs/          one file per handoff
+  talk/              questions and answers between the tools
 ```
 
 You can delete `examples/`, `templates/`, `tests/` and `.github/` from your copy.
@@ -76,6 +93,7 @@ python tasleem.py pack                       # one text with everything, to past
 | `accept` | Saves the receipt, so you can see who understood what |
 | `give` | Refuses a handoff with missing parts, or one that seems to contain a password or key |
 | `pack` | Puts the whole memory in one text. `--max-chars` makes it fit |
+| `talk` | Starts, answers, lists and closes topics: `talk --new "Database" --by Claude --to Codex "Why JSON?"` |
 | `decide`, `log`, `check` | Record a decision, list the handoffs, look for problems |
 
 To add Tasleem to a project you already have, copy `tasleem.py` into it and run `python tasleem.py init`. Your existing files stay as they are; it only adds a short note to the agent files.
@@ -91,4 +109,4 @@ To add Tasleem to a project you already have, copy `tasleem.py` into it and run 
 
 Bug reports and ideas are welcome, above all about tools that skip a step. Run the tests first: `python -m unittest discover -s tests`
 
-Version 0.2 is early, and the file format may still change. License: [MIT](LICENSE)
+Version 0.3 is early, and the file format may still change. License: [MIT](LICENSE)
