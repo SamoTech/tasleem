@@ -132,6 +132,13 @@ class Flow(Base):
         for section in tasleem.SECTIONS:
             self.assertIn(f"## {section}\n", entry)
 
+    def test_repository_holds_no_memory(self):
+        """This public repository is an empty template. Memory belongs in private copies."""
+        folder = Path(tasleem.__file__).resolve().parent / "tasleem"
+        found = {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()}
+        self.assertEqual(found, {"core.md", "project.md", "decisions.md", "HANDOFF_FORMAT.md",
+                                 "handoffs/README.md", "talk/README.md", "memory/README.md"})
+
     def test_init_keeps_an_existing_start_here(self):
         (self.root / "START_HERE.md").write_text("mine", encoding="utf-8")
         self.run_cli("init")

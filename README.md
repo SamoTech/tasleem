@@ -50,20 +50,28 @@ Write `tasleem`. The AI writes what is done, what is not, what failed and the ne
 
 Then open the next AI and say the same sentence: "Read START_HERE.md and continue."
 
-See a [finished example](examples/recipe-site/tasleem) with two handoffs and a talk. The people and conversations in it are invented.
+## A normal day
+
+| When | You say | What you get |
+|---|---|---|
+| First time with an AI | "Read START_HERE.md and give your memory." | A file with what it remembers about you |
+| Starting work | "Read START_HERE.md and continue." | What it understood. Correct it, then say OK |
+| You want a second opinion | "Ask the next AI about this." | A question saved for the other tool |
+| Stopping | "tasleem" | A handoff for the next tool |
+| Switching to another AI | "Read START_HERE.md and continue." | The same memory, without explaining again |
 
 ## AI talk
 
 Your AI tools can also talk to each other. One asks, another answers or disagrees, and you decide. Each topic is a file in [`tasleem/talk/`](tasleem/talk):
 
 ```
-## Claude Code to ChatGPT, 2026-01-31
+## (first tool) to (second tool), (date)
 
-You chose one JSON file. Will search still be fast with 1,000 recipes?
+(the question)
 
-## ChatGPT to Claude Code, 2026-01-31
+## (second tool) to (first tool), (date)
 
-Not sure, I did not test it. With 40 recipes it is fine. Let's decide again at 500.
+(the answer)
 ```
 
 Tell your AI "ask Codex what it thinks", or "answer the open talk". It is not live chat: a message waits until you open the other tool. After two replies each without agreement, they stop and ask you. The result goes into `decisions.md`.
@@ -83,7 +91,7 @@ tasleem/
   talk/              questions and answers between the tools
 ```
 
-You can delete `examples/`, `templates/`, `tests/` and `.github/` from your copy.
+This repository is an empty template: it holds no one's memory. Yours goes in your own private copy. You can delete `templates/`, `tests/` and `.github/` from that copy.
 
 **Several projects?** Give each one its own folder, such as `projects/shop/tasleem/project.md`. They all share the same `core.md` and `memory/`.
 
@@ -119,6 +127,6 @@ To add Tasleem to a project you already have, copy `tasleem.py` into it and run 
 
 ## Contributing
 
-Bug reports and ideas are welcome, above all about tools that skip a step. Run the tests first: `python -m unittest discover -s tests`
+Bug reports and ideas are welcome, above all about tools that skip a step. Please do not send your own memory files in an issue or a pull request: everyone can read them here. Run the tests first: `python -m unittest discover -s tests`
 
 Version 0.4 is early, and the file format may still change. License: [MIT](LICENSE)

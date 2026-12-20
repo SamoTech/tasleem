@@ -22,4 +22,4 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m unittest discover -s tests
-      - run: python tasleem.py --root examples/recipe-site check
+      - run: python tasleem.py check
