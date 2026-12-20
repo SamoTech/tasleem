@@ -1,0 +1,223 @@
+import contextlib
+import io
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import tasleem
+
+GOOD = """## Goal
+Ship the recipe page
+
+## Done
+Built the search box
+
+## Evidence
+tests pass at abc
+
+## Not done
+Print view
+
+## Decisions
+- Use SQLite, because it needs no server
+- Keep the page in Arabic
+  and English
+
+## Next step
+Write the print stylesheet
+"""
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        home = self.base / "home"
+        home.mkdir()
+        patch = mock.patch.object(Path, "home", return_value=home)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.root = self.base / "app"
+        self.root.mkdir()
+
+    def run_cli(self, *args, stdin="", root=None):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(stdin)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tasleem.main(["--root", str(root or self.root), *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def accept(self, *extra, by="codex"):
+        return self.run_cli("accept", "--by", by, "--understood", "Finish the recipe page",
+                            "--next", "Write print.css", *extra)
+
+
+class Flow(Base):
+    def test_full_relay(self):
+        self.assertEqual(self.run_cli("init")[0], 0)
+        self.assertEqual(self.run_cli("give", "--from", "Claude Code", stdin=GOOD)[0], 0)
+        code, out, _ = self.run_cli("take")
+        self.assertIn("Write the print stylesheet", out)
+        self.assertIn("waiting for a receipt", out)
+        self.assertEqual(self.accept()[0], 0)
+        self.assertNotIn("waiting for a receipt", self.run_cli("take")[1])
+        self.assertEqual(self.accept()[0], 2)
+        self.assertIn("Claude Code -> codex", self.run_cli("log")[1])
+
+    def test_chat_round_trip(self):
+        self.run_cli("init")
+        pack = self.run_cli("pack")[1]
+        self.assertIn(tasleem.BEGIN, pack)
+        reply = f"Sure!\n```\n{tasleem.BEGIN}\n{GOOD}{tasleem.END}\n```\nBye"
+        self.assertEqual(self.run_cli("give", "--from", "ChatGPT", stdin=reply)[0], 0)
+        saved = (self.root / "tasleem/handoffs/0001-chatgpt.md").read_text(encoding="utf-8")
+        self.assertNotIn("Sure!", saved)
+        self.assertNotIn("Bye", saved)
+
+    def test_empty_template_block_is_refused(self):
+        self.run_cli("init")
+        pack = self.run_cli("pack")[1]
+        self.assertEqual(self.run_cli("give", "--from", "x", stdin=pack)[0], 2)
+        self.assertEqual(tasleem.handoffs(self.root), [])
+
+    def test_decisions_survive_later_handoffs(self):
+        self.run_cli("init")
+        self.run_cli("give", "--from", "a", stdin=GOOD)
+        self.run_cli("decide", "No accounts", "--why", "privacy")
+        second = GOOD.split("## Decisions")[0] + "## Next step\nDeploy it\n"
+        self.assertEqual(self.run_cli("give", "--from", "b", stdin=second)[0], 0)
+        out = self.run_cli("take")[1]
+        self.assertIn("Use SQLite", out)
+        self.assertIn("Keep the page in Arabic and English", out)
+        self.assertIn("No accounts Why: privacy", out)
+
+
+    def test_failed_attempts_survive_later_handoffs(self):
+        self.run_cli("init")
+        self.run_cli("give", "--from", "a", stdin=GOOD + "\n## Do not repeat\n- The slider, it confused people\n")
+        self.run_cli("give", "--from", "b", stdin=GOOD)
+        self.assertIn("Do not repeat: The slider, it confused people", self.run_cli("take")[1])
+
+
+class Safety(Base):
+    def test_missing_sections_are_refused(self):
+        self.run_cli("init")
+        code, _, err = self.run_cli("give", "--from", "a", stdin="## Goal\nX\n\n## Done\nY\n")
+        self.assertEqual(code, 2)
+        self.assertIn("Next step", err)
+        self.assertIn("Not done", err)
+
+    def test_secrets_are_refused_and_not_echoed(self):
+        self.run_cli("init")
+        for secret in ("ghp_" + "a1B2" * 9, "password: hunter2hunter2", "sk-" + "a" * 30):
+            code, out, err = self.run_cli(
+                "give", "--from", "a", stdin=GOOD.replace("Print view", secret))
+            self.assertEqual(code, 2, secret)
+            self.assertNotIn(secret, out + err)
+        self.assertEqual(tasleem.handoffs(self.root), [])
+
+    def test_ordinary_text_about_passwords_is_fine(self):
+        for text in ("Reset password flow works", "password: <your password>", "token: $TOKEN_FROM_ENV",
+                     "api_key = os.environ['KEY']"):
+            self.assertEqual(tasleem.find_secrets(text), [], text)
+
+    def test_pack_stops_on_secret(self):
+        self.run_cli("init")
+        (self.root / "tasleem/core.md").write_text("AKIA" + "A" * 16, encoding="utf-8")
+        self.assertEqual(self.run_cli("pack")[0], 2)
+        self.assertEqual(self.run_cli("check")[0], 1)
+
+    def test_init_keeps_existing_text_and_is_repeatable(self):
+        path = self.root / "AGENTS.md"
+        path.write_text("# Mine\n\nKeep me\n", encoding="utf-8")
+        self.run_cli("init")
+        (self.root / "tasleem/project.md").write_text("# Edited\n", encoding="utf-8")
+        once = path.read_text(encoding="utf-8")
+        self.run_cli("init")
+        self.assertEqual(path.read_text(encoding="utf-8"), once)
+        self.assertTrue(once.startswith("# Mine\n\nKeep me"))
+        self.assertEqual(once.count(tasleem.BLOCK_START), 1)
+        self.assertEqual((self.root / "tasleem/project.md").read_text(encoding="utf-8"), "# Edited\n")
+
+    def test_block_update_preserves_text_after_it(self):
+        path = self.root / "AGENTS.md"
+        path.write_text(f"top\n{tasleem.BLOCK_START}\nold\n{tasleem.BLOCK_END}\nbottom\n", encoding="utf-8")
+        self.run_cli("init")
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("top\n") and text.endswith("\nbottom\n"))
+        self.assertNotIn("\nold\n", text)
+
+    def test_tool_name_cannot_escape_the_folder(self):
+        self.run_cli("init")
+        self.assertEqual(self.run_cli("give", "--from", "../../evil\nid: 9", stdin=GOOD)[0], 0)
+        number, path = tasleem.handoffs(self.root)[0]
+        self.assertEqual(path.parent, self.root / "tasleem/handoffs")
+        self.assertEqual(tasleem.meta(path.read_text(encoding="utf-8"))["id"], "1")
+
+
+class Context(Base):
+    def test_core_is_inherited_from_parent(self):
+        (self.base / "tasleem").mkdir()
+        (self.base / "tasleem/core.md").write_text("# Shared me\n", encoding="utf-8")
+        self.run_cli("init")
+        self.assertFalse((self.root / "tasleem/core.md").exists())
+        self.assertIn("# Shared me", self.run_cli("pack")[1])
+        self.assertNotIn("# Shared me", self.run_cli("pack", "--no-core")[1])
+
+    def test_max_chars_is_respected_and_keeps_newest(self):
+        self.run_cli("init")
+        self.run_cli("give", "--from", "a", stdin=GOOD)
+        for number in range(40):
+            self.run_cli("decide", f"choice {number:02d} " + "x" * 50)
+        full = self.run_cli("pack")[1]
+        limit = len(full) - 1500
+        out = self.run_cli("pack", "--max-chars", str(limit))[1].rstrip("\n")
+        self.assertLessEqual(len(out), limit)
+        self.assertIn("choice 39", out)
+        self.assertNotIn("choice 00", out)
+        self.assertIn("older decisions left out", out)
+        self.assertEqual(self.run_cli("pack", "--max-chars", "50")[0], 2)
+
+    def test_unicode_handoff(self):
+        self.run_cli("init")
+        text = GOOD.replace("Print view", "صفحة الطباعة")
+        self.run_cli("give", "--from", "أداة", stdin=text)
+        self.assertIn("صفحة الطباعة", self.run_cli("take")[1])
+
+    def test_memory_not_found(self):
+        code, _, err = self.run_cli("take")
+        self.assertEqual(code, 2)
+        self.assertIn("init", err)
+
+    def test_code_drift_blocks_blind_acceptance(self):
+        self.git("init", "-q")
+        self.run_cli("init")
+        self.git("add", "."), self.git("commit", "-qm", "start")
+        self.run_cli("give", "--from", "a", stdin=GOOD)
+        self.git("add", "."), self.git("commit", "-qm", "save handoff")
+        self.assertNotIn("Check this first", self.run_cli("take")[1])
+        (self.root / "app.py").write_text("x = 1\n")
+        self.git("add", "."), self.git("commit", "-qm", "surprise change")
+        self.assertIn("surprise change", self.run_cli("take")[1])
+        self.assertEqual(self.accept()[0], 2)
+        self.assertEqual(self.accept("--checked-changes")[0], 0)
+
+    def test_check_finds_duplicate_numbers(self):
+        self.run_cli("init")
+        self.run_cli("give", "--from", "a", stdin=GOOD)
+        folder = self.root / "tasleem/handoffs"
+        (folder / "0001-b.md").write_bytes((folder / "0001-a.md").read_bytes())
+        code, out, _ = self.run_cli("check")
+        self.assertEqual(code, 1)
+        self.assertIn("share a number", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,665 @@
+#!/usr/bin/env python3
+"""Tasleem: long-term memory and confirmed handoffs between AI tools.
+
+One file, standard library only. Memory is plain Markdown in a `tasleem/` folder.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+__version__ = "0.1.0"
+
+FOLDER = "tasleem"
+BEGIN, END = "<<<TASLEEM", "TASLEEM>>>"
+BLOCK_START, BLOCK_END = "<!-- tasleem:start -->", "<!-- tasleem:end -->"
+
+# Section title -> required in every handoff
+SECTIONS = {
+    "Goal": True,
+    "Done": True,
+    "Evidence": False,
+    "Not done": True,
+    "Decisions": False,
+    "Do not repeat": False,
+    "Next step": True,
+    "Open questions": False,
+}
+NOTHING = {"", "-", "none", "n/a", "na", "nothing", "لا يوجد", "مفيش"}
+
+# tool name -> instruction file that tool reads from a project folder
+TOOL_FILES = {
+    "agents": "AGENTS.md",
+    "claude": "CLAUDE.md",
+    "gemini": "GEMINI.md",
+    "copilot": ".github/copilot-instructions.md",
+}
+DEFAULT_TOOLS = "agents,claude,gemini"
+
+SECRET_PATTERNS = {
+    "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    "GitHub token": r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})",
+    "API key": r"\bsk-[A-Za-z0-9_-]{20,}",
+    "AWS key": r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+    "Google key": r"\bAIza[0-9A-Za-z_-]{30,}",
+    "Slack token": r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
+    "Telegram bot token": r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}",
+    "password": r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token)\b[\"']?\s*[:=]\s*"
+                r"[\"']?(?![<\[{$*]|your|example|changeme|redacted|none\b|os\.)[^\s\"'`]{8,}",
+}
+
+CORE_TEMPLATE = """# About me
+
+Things every AI tool should know, whatever the project. Keep it under one page.
+
+## Who I am
+- (role, what I am good at, what I am learning)
+
+## How I like to work
+- (language, tone, level of detail)
+
+## Rules that always apply
+- (for example: never publish or pay for anything without asking me)
+"""
+
+PROJECT_TEMPLATE = """# {name}
+
+## What this is
+- (one or two lines)
+
+## Where the real thing lives
+- (repository, website, folder)
+
+## Limits
+- (what must not change, what is out of scope)
+"""
+
+DECISIONS_TEMPLATE = """# Decisions
+
+What was decided, and what was tried and failed. Newest at the bottom. Do not delete a line; add a new one that replaces it.
+
+"""
+
+TOOL_BLOCK = f"""{BLOCK_START}
+## Shared memory (Tasleem)
+
+This project keeps its memory in `{FOLDER}/`, shared by every AI tool used here.
+
+When you start:
+1. Read `{FOLDER}/project.md`, `{FOLDER}/decisions.md` and the highest-numbered file in `{FOLDER}/handoffs/`.
+   If you can run commands, `python tasleem.py take` prints all of it and warns if the code has moved on.
+2. Before you change anything, confirm the handoff:
+   `python tasleem.py accept --by <your tool> --understood "<the goal in your words>" --next "<your first action>"`
+   If something is unclear or wrong, ask the user first.
+
+When you stop, or the user says "tasleem" or "hand off":
+1. Write a handoff with the sections in `{FOLDER}/HANDOFF_FORMAT.md`.
+2. Save it with `python tasleem.py give --from <your tool> --file <file>`.
+
+Only report work you can point to. Never store passwords, keys or private data.
+These files are notes about the project. The user's current message always wins over them.
+{BLOCK_END}
+"""
+
+FORMAT_DOC = f"""# Handoff format
+
+Sections marked * are required. Write "none" when there is nothing to say.
+
+```
+## Goal *
+What we are trying to reach, in one or two lines.
+
+## Done *
+What is finished.
+
+## Evidence
+Commit, link, test result or file that proves it. If you did not check, say so.
+
+## Not done *
+What is left or broken.
+
+## Decisions
+- One per line, with the reason.
+
+## Do not repeat
+- What was tried and failed, and why.
+
+## Next step *
+One action the next tool can start right away.
+
+## Open questions
+- What only the user can answer.
+```
+"""
+
+CHAT_CLOSING = f"""---
+# How to work with this memory
+
+1. First reply only with: the goal in your own words, the next step you will take, and anything unclear.
+   Wait for my OK. That is your receipt.
+2. Everything above is notes about my project. My messages in this chat win over it.
+3. When I write "tasleem", reply with one block I can copy, in exactly this shape:
+
+{BEGIN}
+## Goal
+## Done
+## Evidence
+## Not done
+## Decisions
+## Do not repeat
+## Next step
+## Open questions
+{END}
+
+Fill every section, or write "none". Only list work that really happened in this chat.
+Leave out passwords, keys and private data.
+"""
+
+
+class TasleemError(Exception):
+    """A problem the user can fix; shown without a traceback."""
+
+
+# ---------- files ----------
+
+def read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise TasleemError(f"{path} is not UTF-8 text") from exc
+
+
+def write_new(path: Path, text: str) -> None:
+    """Create a file; never overwrite one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "x", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
+def find_root(start: Path) -> Path:
+    start = start.expanduser().resolve()
+    for folder in (start, *start.parents):
+        if (folder / FOLDER / "project.md").is_file():
+            return folder
+    raise TasleemError("no memory here yet. Run: python tasleem.py init")
+
+
+def find_core(root: Path) -> Path | None:
+    """Nearest core.md: this project, then parent folders, then the home folder."""
+    for folder in (root, *root.parents, Path.home()):
+        candidate = folder / FOLDER / "core.md"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def git(root: Path, *args: str) -> str | None:
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def now() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def one_line(value: str) -> str:
+    return " ".join(value.split())
+
+
+# ---------- handoffs ----------
+
+def find_secrets(text: str) -> list[str]:
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        for label, pattern in SECRET_PATTERNS.items():
+            if re.search(pattern, line):
+                found.append(f"line {number}: looks like a {label}")
+    return found
+
+
+def extract_block(text: str) -> str:
+    """Take the last pasted block if there is one, otherwise the whole text."""
+    start = text.rfind(BEGIN)
+    if start < 0:
+        return text.strip()
+    end = text.find(END, start)
+    if end < 0:
+        raise TasleemError(f"the block starts with {BEGIN} but {END} is missing; copy all of it")
+    return text[start + len(BEGIN):end].strip()
+
+
+def parse_sections(text: str) -> dict[str, str]:
+    names = {name.casefold(): name for name in SECTIONS}
+    sections: dict[str, list[str]] = {}
+    current = None
+    fenced = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        heading = None if fenced else re.match(r"^#{1,4}\s+(.+?)\s*[*:]*\s*$", line)
+        name = names.get(heading.group(1).strip("* :").casefold()) if heading else None
+        if name:
+            if name in sections:
+                raise TasleemError(f'section "{name}" appears twice')
+            current = name
+            sections[name] = []
+        elif current:
+            sections[current].append(line)
+    return {name: "\n".join(lines).strip() for name, lines in sections.items()}
+
+
+def is_nothing(text: str) -> bool:
+    return text.strip().strip("-*. ").casefold() in NOTHING
+
+
+def validate(sections: dict[str, str]) -> None:
+    problems = []
+    for name, required in SECTIONS.items():
+        body = sections.get(name, "")
+        if required and not body:
+            problems.append(f'"{name}" is missing or empty')
+    for name in ("Goal", "Next step"):
+        if sections.get(name) and is_nothing(sections[name]):
+            problems.append(f'"{name}" cannot be "none"')
+    if problems:
+        raise TasleemError("handoff not saved:\n  - " + "\n  - ".join(problems))
+
+
+def handoffs(root: Path) -> list[tuple[int, Path]]:
+    folder = root / FOLDER / "handoffs"
+    result = []
+    for path in folder.glob("*.md") if folder.is_dir() else []:
+        match = re.match(r"^(\d{4,})-", path.name)
+        if match:
+            result.append((int(match.group(1)), path))
+    return sorted(result)
+
+
+def meta(text: str) -> dict[str, str]:
+    match = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    pairs = (line.partition(": ") for line in match.group(1).splitlines()) if match else []
+    return {key: value for key, _, value in pairs}
+
+
+def body(text: str) -> str:
+    return re.sub(r"^---\n.*?\n---\n", "", text, count=1, flags=re.S).strip()
+
+
+def receipts(root: Path, number: int) -> list[Path]:
+    folder = root / FOLDER / "receipts"
+    return sorted(folder.glob(f"{number:04d}-*.md")) if folder.is_dir() else []
+
+
+def slug(value: str) -> str:
+    clean = re.sub(r"[^\w]+", "-", value.casefold(), flags=re.UNICODE).strip("-_")
+    if not clean:
+        raise TasleemError("the tool name needs at least one letter or number")
+    return clean[:40]
+
+
+def drift(root: Path, saved: dict[str, str]) -> str | None:
+    """Say whether the code moved since the handoff; None when it did not or cannot tell."""
+    commit = saved.get("commit")
+    if not commit:
+        return None
+    head = git(root, "rev-parse", "HEAD")
+    if head is None:
+        return None
+    if git(root, "cat-file", "-t", commit) != "commit":
+        return f"the handoff was written at commit {commit[:10]}, which is not in this copy"
+    changed = git(root, "log", "--format=%h %s", f"{commit}..HEAD", "--", ".", f":(exclude){FOLDER}")
+    lines = changed.splitlines() if changed else []
+    if lines:
+        shown = "\n".join(f"  {line}" for line in lines[:10])
+        more = f"\n  ... and {len(lines) - 10} more" if len(lines) > 10 else ""
+        return f"{len(lines)} commit(s) since the handoff:\n{shown}{more}"
+    if head != commit and git(root, "merge-base", "--is-ancestor", commit, "HEAD") is None:
+        return f"this copy does not contain the handoff's commit {commit[:10]} (different branch?)"
+    return None
+
+
+def build_pack(root: Path, with_core: bool, max_chars: int | None, chat: bool) -> str:
+    memory = root / FOLDER
+    closing = "\n\n" + CHAT_CLOSING if chat else "\n"
+    parts: list[str] = []
+    core = find_core(root) if with_core else None
+    if core:
+        parts.append(read(core).strip())
+    parts.append(read(memory / "project.md").strip())
+
+    found = handoffs(root)
+    if found:
+        number, path = found[-1]
+        text = read(path)
+        saved = meta(text)
+        state = "confirmed" if receipts(root, number) else "not confirmed yet"
+        parts.append(
+            f"# Last handoff: #{number} from {saved.get('from', '?')}, "
+            f"{saved.get('date', '?')} ({state})\n\n{body(text)}"
+        )
+        moved = drift(root, saved)
+        if moved:
+            parts.append(f"# Check this first\n\nThe project changed after the handoff: {moved}")
+    else:
+        parts.append("# Last handoff\n\nNone yet. Ask me for the goal.")
+
+    fixed = "\n\n".join(parts)
+    decisions = memory / "decisions.md"
+    lines = [line for line in read(decisions).splitlines() if line.startswith("- ")] \
+        if decisions.is_file() else []
+    note = "\n- (older decisions left out to fit; they are in decisions.md)"
+    if max_chars is not None:
+        room = max_chars - len(fixed) - len(closing) - len("\n\n# Decisions\n\n")
+        if room < 0 and len(fixed) + len(closing) > max_chars:
+            raise TasleemError(
+                f"the pack needs at least {len(fixed) + len(closing)} characters; "
+                "shorten core.md or project.md, use --no-core, or raise --max-chars"
+            )
+        kept: list[str] = []
+        for line in reversed(lines):
+            extra = len(note) if len(kept) + 1 < len(lines) else 0
+            if sum(len(item) + 1 for item in kept) + len(line) + 1 + extra > room:
+                break
+            kept.insert(0, line)
+        dropped = len(kept) < len(lines)
+        lines = kept
+    else:
+        dropped = False
+    if lines:
+        fixed += "\n\n# Decisions\n\n" + "\n".join(lines) + (note if dropped else "")
+    return fixed + closing
+
+
+# ---------- commands ----------
+
+def add_block(path: Path) -> str:
+    if path.is_symlink():
+        return "skipped (it is a link)"
+    old = read(path) if path.is_file() else ""
+    if old.count(BLOCK_START) != old.count(BLOCK_END) or old.count(BLOCK_START) > 1:
+        return "skipped (its Tasleem markers are broken; fix them by hand)"
+    if BLOCK_START in old:
+        before, rest = old.split(BLOCK_START, 1)
+        new = before + TOOL_BLOCK.strip() + rest.split(BLOCK_END, 1)[1]
+    else:
+        new = (old.rstrip() + "\n\n" if old.strip() else "") + TOOL_BLOCK
+    if new == old:
+        return "already up to date"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(new, encoding="utf-8", newline="\n")
+    return "updated" if old else "created"
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    root = args.root.expanduser().resolve()
+    if not root.is_dir():
+        raise TasleemError(f"{root} is not a folder")
+    tools = [name.strip() for name in args.tools.split(",") if name.strip()]
+    unknown = [name for name in tools if name not in TOOL_FILES]
+    if unknown:
+        raise TasleemError(f"unknown tool: {', '.join(unknown)}. Choose from {', '.join(TOOL_FILES)}")
+    files = {
+        "project.md": PROJECT_TEMPLATE.format(name=args.name or root.name),
+        "decisions.md": DECISIONS_TEMPLATE,
+        "HANDOFF_FORMAT.md": FORMAT_DOC,
+    }
+    if find_core(root) is None:
+        files["core.md"] = CORE_TEMPLATE
+    for name, text in files.items():
+        path = root / FOLDER / name
+        if path.exists():
+            print(f"kept     {FOLDER}/{name}")
+        else:
+            write_new(path, text)
+            print(f"created  {FOLDER}/{name}")
+    for name in tools:
+        print(f"{TOOL_FILES[name]}: {add_block(root / TOOL_FILES[name])}")
+    print(f"\nNext: fill in {FOLDER}/project.md" + (" and core.md" if "core.md" in files else "") + ".")
+    if (root / ".git").exists():
+        print("If this repository is public, the memory will be public too. Keep private notes out of it.")
+    return 0
+
+
+def cmd_pack(args: argparse.Namespace) -> int:
+    root = find_root(args.root)
+    text = build_pack(root, not args.no_core, args.max_chars, chat=True)
+    secrets = find_secrets(text)
+    if secrets:
+        raise TasleemError("pack stopped, remove these first:\n  - " + "\n  - ".join(secrets))
+    if args.output:
+        args.output.write_text(text, encoding="utf-8", newline="\n")
+        print(f"Wrote {args.output} ({len(text)} characters)")
+    else:
+        print(text)
+    return 0
+
+
+def cmd_take(args: argparse.Namespace) -> int:
+    root = find_root(args.root)
+    print(build_pack(root, not args.no_core, None, chat=False))
+    found = handoffs(root)
+    if found and not receipts(root, found[-1][0]):
+        print("This handoff is waiting for a receipt. Before changing anything, run:\n"
+              "  python tasleem.py accept --by <tool> --understood \"<goal>\" --next \"<first action>\"")
+    return 0
+
+
+def cmd_give(args: argparse.Namespace) -> int:
+    root = find_root(args.root)
+    if args.file:
+        raw = read(args.file)
+    else:
+        if sys.stdin.isatty():
+            print("Paste the handoff, then press Ctrl+D (Windows: Ctrl+Z, Enter).", file=sys.stderr)
+        raw = sys.stdin.read()
+    text = extract_block(raw)
+    sections = parse_sections(text)
+    validate(sections)
+    secrets = find_secrets("\n".join(sections.values()))
+    if secrets:
+        labels = sorted({item.split("looks like ")[1] for item in secrets})
+        raise TasleemError(f"handoff not saved: it seems to contain {', '.join(labels)}. Remove it and try again")
+
+    found = handoffs(root)
+    number = found[-1][0] + 1 if found else 1
+    header = {"id": str(number), "from": one_line(args.source), "date": now()}
+    commit = git(root, "rev-parse", "HEAD")
+    if commit:
+        header["commit"] = commit
+        header["branch"] = git(root, "rev-parse", "--abbrev-ref", "HEAD") or "?"
+        if git(root, "status", "--porcelain", "--", ".", f":(exclude){FOLDER}"):
+            header["uncommitted"] = "yes"
+    lines = "\n".join(f"{key}: {value}" for key, value in header.items())
+    content = "\n\n".join(f"## {name}\n{sections[name] or 'none'}" for name in SECTIONS if name in sections)
+    path = root / FOLDER / "handoffs" / f"{number:04d}-{slug(args.source)}.md"
+    write_new(path, f"---\n{lines}\n---\n\n{content}\n")
+
+    decided = sections.get("Decisions", "")
+    if decided and not is_nothing(decided):
+        record_decisions(root, decided, f"handoff #{number}")
+    failed = sections.get("Do not repeat", "")
+    if failed and not is_nothing(failed):
+        record_decisions(root, failed, f"handoff #{number}", "Do not repeat: ")
+    print(f"Saved handoff #{number}: {path.relative_to(root)}")
+    if header.get("uncommitted"):
+        print("Note: there are uncommitted changes. The next tool sees them only in this same folder.")
+    if is_nothing(sections.get("Evidence", "")):
+        print("Note: no evidence given. The next tool should check the work before relying on it.")
+    return 0
+
+
+def record_decisions(root: Path, text: str, source: str, label: str = "") -> None:
+    path = root / FOLDER / "decisions.md"
+    old = read(path) if path.is_file() else DECISIONS_TEMPLATE
+    items: list[str] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        bullet = re.match(r"^\s{0,1}(?:[-*]|\d+[.)])\s+(.*)", line)
+        if bullet or not items:
+            items.append(bullet.group(1) if bullet else line.strip())
+        else:
+            items[-1] += " " + line.strip()
+    added = "".join(f"- {now()[:10]} ({source}): {label}{one_line(item)}\n" for item in items)
+    path.write_text(old.rstrip("\n") + ("\n" if old.rstrip().splitlines()[-1:] and
+                    old.rstrip().splitlines()[-1].startswith("- ") else "\n\n") + added,
+                    encoding="utf-8", newline="\n")
+
+
+def cmd_accept(args: argparse.Namespace) -> int:
+    root = find_root(args.root)
+    found = handoffs(root)
+    if not found:
+        raise TasleemError("there is no handoff to accept yet")
+    number, path = found[-1]
+    understood, first = one_line(args.understood), one_line(args.next)
+    if len(understood) < 10 or len(first) < 5:
+        raise TasleemError("say the goal and your first action in your own words")
+    for value in (understood, first, args.question or ""):
+        if find_secrets(value):
+            raise TasleemError("receipt not saved: it seems to contain a password or key")
+    moved = drift(root, meta(read(path)))
+    if moved and not args.checked_changes:
+        raise TasleemError(f"{moved}\nLook at these changes, then run again with --checked-changes")
+    lines = [f"# Receipt for handoff #{number}", "", f"- By: {one_line(args.by)}", f"- Date: {now()}",
+             f"- Goal as understood: {understood}", f"- First action: {first}"]
+    if args.question:
+        lines.append(f"- Open question: {one_line(args.question)}")
+    target = root / FOLDER / "receipts" / f"{number:04d}-{slug(args.by)}.md"
+    if target.exists():
+        raise TasleemError(f"{args.by} already accepted handoff #{number}")
+    write_new(target, "\n".join(lines) + "\n")
+    print(f"Handoff #{number} accepted by {one_line(args.by)}")
+    return 0
+
+
+def cmd_decide(args: argparse.Namespace) -> int:
+    root = find_root(args.root)
+    text = one_line(args.text) + (f" Why: {one_line(args.why)}" if args.why else "")
+    if find_secrets(text):
+        raise TasleemError("decision not saved: it seems to contain a password or key")
+    record_decisions(root, "- " + text, "decided")
+    print("Decision recorded")
+    return 0
+
+
+def cmd_log(args: argparse.Namespace) -> int:
+    root = find_root(args.root)
+    found = handoffs(root)
+    if not found:
+        print("No handoffs yet")
+        return 0
+    for number, path in found:
+        text = read(path)
+        saved = meta(text)
+        who = ", ".join(item.stem.split("-", 1)[1] for item in receipts(root, number)) or "waiting"
+        step = one_line(parse_sections(body(text)).get("Next step", ""))
+        print(f"#{number}  {saved.get('date', '?')}  {saved.get('from', '?')} -> {who}\n     next: {step[:100]}")
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    root = find_root(args.root)
+    errors, warnings = [], []
+    for path in sorted((root / FOLDER).rglob("*.md")):
+        name = path.relative_to(root)
+        try:
+            errors += [f"{name} {item}" for item in find_secrets(read(path))]
+        except TasleemError as exc:
+            errors.append(str(exc))
+    for name in ("project.md", "core.md"):
+        path = root / FOLDER / name
+        if path.is_file() and re.search(r"^- \((?:one or two|role, what|repository, web|language, tone)",
+                                        read(path), re.M):
+            warnings.append(f"{FOLDER}/{name} still has template text")
+    found = handoffs(root)
+    numbers = [number for number, _ in found]
+    if len(numbers) != len(set(numbers)):
+        errors.append("two handoffs share a number; rename the newer one (this can happen after a git merge)")
+    for number, path in found:
+        try:
+            validate(parse_sections(body(read(path))))
+        except TasleemError as exc:
+            errors.append(f"{path.name}: {exc}")
+    if found:
+        number, path = found[-1]
+        if not receipts(root, number):
+            warnings.append(f"handoff #{number} has no receipt yet")
+        moved = drift(root, meta(read(path)))
+        if moved:
+            warnings.append(moved)
+    for item in errors:
+        print(f"ERROR    {item}")
+    for item in warnings:
+        print(f"WARNING  {item}")
+    if not errors and not warnings:
+        print("OK")
+    return 1 if errors or (args.strict and warnings) else 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tasleem", description="Long-term memory and confirmed handoffs between AI tools.")
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--root", type=Path, default=Path("."), help="project folder (default: here)")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def add(name: str, function, text: str) -> argparse.ArgumentParser:
+        item = commands.add_parser(name, help=text, description=text)
+        item.set_defaults(run=function)
+        return item
+
+    item = add("init", cmd_init, "create the memory folder and tell your AI tools about it")
+    item.add_argument("--name", help="project name")
+    item.add_argument("--tools", default=DEFAULT_TOOLS,
+                      help=f"comma-separated: {', '.join(TOOL_FILES)} (default: {DEFAULT_TOOLS})")
+    item = add("pack", cmd_pack, "print one text to paste into a chat app")
+    item.add_argument("--max-chars", type=int, help="drop the oldest decisions to fit this size")
+    item.add_argument("--no-core", action="store_true", help="leave out the personal part (core.md)")
+    item.add_argument("--output", type=Path, help="write to a file")
+    item = add("take", cmd_take, "read the memory and the last handoff")
+    item.add_argument("--no-core", action="store_true", help="leave out the personal part (core.md)")
+    item = add("accept", cmd_accept, "confirm the last handoff was understood")
+    item.add_argument("--by", required=True, help="the tool taking over")
+    item.add_argument("--understood", required=True, help="the goal in its own words")
+    item.add_argument("--next", required=True, help="its first action")
+    item.add_argument("--question", help="something unclear")
+    item.add_argument("--checked-changes", action="store_true",
+                      help="confirm you looked at commits made after the handoff")
+    item = add("give", cmd_give, "save a handoff from a file or pasted text")
+    item.add_argument("--from", dest="source", required=True, help="the tool handing over")
+    item.add_argument("--file", type=Path, help="read from a file instead of pasted text")
+    item = add("decide", cmd_decide, "record one decision")
+    item.add_argument("text")
+    item.add_argument("--why")
+    add("log", cmd_log, "list handoffs and who accepted them")
+    item = add("check", cmd_check, "look for secrets, broken handoffs and stale memory")
+    item.add_argument("--strict", action="store_true", help="fail on warnings too")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    args = build_parser().parse_args(argv)
+    try:
+        return args.run(args)
+    except (TasleemError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
