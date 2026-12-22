@@ -12,7 +12,7 @@ jobs:
   tests:
     # Runs only here, so it never fails in someone's own copy.
     if: github.repository == 'SamoTech/tasleem'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && matrix.python-version == '3.10' && 'macos-15' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
